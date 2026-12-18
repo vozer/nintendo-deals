@@ -1,204 +1,126 @@
 # Nintendo Deals — AI Agent Context
 
-**Public repository — NEVER commit secrets, tokens, or passwords.**
+**This is a public repository. Never commit secrets, tokens, passwords, or `.env*` files.**
 
 ## Overview
 
-Personal Nintendo eShop deal tracker. Displays Switch games on sale in the Spanish market (EUR prices), with hide/watch/search/sort features, IGDB ratings, content filtering, and Telegram price alerts. Single-user, password-protected.
+Nintendo Deals is a personal, single-user tracker for discounted Nintendo Switch games in the Spanish eShop (EUR prices). It supports hiding, watching, bookmarking, search, sorting, IGDB and Steam ratings, editorial picks, and Telegram alerts. A password gate protects the website.
 
 ## Tech Stack
 
 | Component | Technology |
 |-----------|-----------|
-| Framework | Next.js 16 (App Router) |
-| Language | TypeScript |
-| Styling | Tailwind CSS |
+| Framework | Next.js 16 (App Router), React 19 |
+| Language | TypeScript, Node 24 (`engines`) |
+| Styling | Tailwind CSS 4 |
 | Storage | Vercel Blob (private store) |
 | Data source | Nintendo Europe Solr API |
-| Ratings | IGDB API (via GitHub Actions daily worker) |
-| Media | Nintendo pages + IGDB fallback |
-| Alerts | Telegram bot (via GitHub Actions daily worker) |
-| Hosting | Vercel (fra1 region) |
-| Auth | Cookie-based password gate |
-| Automation | GitHub Actions daily worker + Vercel Telegram webhook |
+| Ratings | IGDB (daily worker) and Steam reviews (Steam backfill) |
+| Alerts | Telegram bot: daily worker sends, Vercel webhook receives callbacks |
+| Hosting | Vercel, region `fra1` |
+| Automation | GitHub Actions, Python 3.14 worker in `automation/` |
+| Tests | Vitest (unit), Playwright (browser), Python `unittest` (automation) |
 
-## Quick Start
+## Commands
+
+Run these from the repository root.
 
 ```bash
-cp .env.example .env.local
-npm install
+npm ci
 npm run dev
+npm run lint
+npx tsc --noEmit
+npm test
+npm run test:e2e
+npm run check:aiup
+npm run build
+python3 -m unittest discover -s automation/tests -t . -p 'test*.py'
 ```
 
-## Key Directories
+`npm run test:e2e` starts a local dev server on port 3100 with synthetic credentials. Browser tests stub every API, so they never touch production.
+
+## Key Paths
 
 | Path | Purpose |
 |------|---------|
-| `app/` | Next.js App Router pages and API routes |
-| `app/api/auth/` | Login/logout API (POST/DELETE) |
-| `app/api/games/` | Nintendo API proxy with search/sort/pagination/tab filters |
-| `app/api/preferences/` | Blob-backed preferences CRUD |
-| `app/api/preferences/actions/` | Atomic preference mutations for automations (`hide`, `watch`) |
-| `app/api/telegram/` | Telegram callback webhook and digest-message updates |
-| `app/api/ratings/` | Blob-backed ratings CRUD (GET public, PUT auth via x-api-key) |
-| `app/api/media/` | Blob-backed media CRUD (GET public, PUT auth via x-api-key) |
-| `app/login/` | Password login page |
-| `components/` | React components (GameCard, GameDetailModal, DealsClient, SearchBar, SortSelect) |
-| `lib/` | Shared utilities (types, API client, blob/ratings/media storage, filters) |
-| `scripts/` | Automation scripts (media-backfill.py) |
+| `proxy.ts` | Next.js 16 proxy (formerly `middleware.ts`). Redirects pages and unlisted APIs to `/login` without a valid session. |
+| `app/page.tsx`, `components/DealsClient.tsx` | Main page: tabs, grid, search, sort, infinite scroll, preference actions. |
+| `components/GameCard.tsx`, `components/GameDetailModal.tsx` | Game tile and detail dialog with media, ratings, and actions. |
+| `lib/nintendo-api.ts` | Solr queries: deals, tabs, search, and lookups by Nintendo ID. |
+| `lib/blob-json.ts` | Shared Blob read and conditional merge-write helpers. |
+| `lib/blob-storage.ts` | Preferences, Telegram replay IDs, and daily delivery keys in `preferences.json`. |
+| `lib/request-auth.ts` | Session-cookie and constant-time API-key checks. |
+| `lib/filters.ts`, `lib/sort-utils.ts` | Content policy, homepage eligibility, Bayesian scoring, low-quality score. |
+| `shared/content-policy.json` | Policy values shared by the web app and the Python worker. |
+| `automation/run_daily.py` | Daily worker: catalog, IGDB ratings, price alerts, offer end dates, deal arrivals, Telegram. |
+| `scripts/` | Maintenance jobs: Steam, media, curated sources, NT Deals, run finalization, AIUP check. |
+| `docs/requirements.md` | Requirement IDs (FR, NFR). Update it before changing behavior. |
+| `e2e/` | Playwright browser tests with synthetic data. |
 
-## Key Files
+## API Access Rules
 
-| File | Purpose |
-|------|---------|
-| `middleware.ts` | Auth middleware — redirects unauthenticated users to /login (bypasses /api/ratings, /api/preferences, /api/media, /api/steam, /api/curated) |
-| `lib/nintendo-api.ts` | Solr query builder with base filters, sort mapping, and tab-specific queries |
-| `lib/blob-storage.ts` | Vercel Blob read/write for preferences.json |
-| `lib/ratings-storage.ts` | Vercel Blob read/write for ratings.json |
-| `lib/filters.ts` | Game classification: blocked (hentai/dating), collections, sports, deals |
-| `lib/media-storage.ts` | Vercel Blob read/write for media.json |
-| `lib/types.ts` | TypeScript interfaces (NintendoGame, Preferences, GameRating, GameMedia, MediaMap, etc.) |
-| `components/GameCard.tsx` | Game card with hide/watch buttons, rating badges, media indicators, IGDB link |
-| `components/GameDetailModal.tsx` | Fullscreen detail modal with screenshot carousel, YouTube embed, game info |
-| `components/DealsClient.tsx` | Main page: 5 tabs, grid, search, sort, optimistic updates, ratings/media integration |
-| `scripts/media-backfill.py` | Backfill media with per-game SQLite checkpoints, resume, and staged manifests |
-| `automation/` | One-shot daily ratings, price-alert, and curated-digest worker |
-| `.github/workflows/nintendo-deals-daily.yml` | DST-safe daily worker schedule and manual replay |
-| `vercel.json` | Vercel config: region, headers, build settings |
+| Access | Routes |
+|--------|--------|
+| Public read | `GET /api/ratings`, `/api/media`, `/api/steam`, `/api/curated` |
+| Session cookie (via `proxy.ts`) | `/`, `GET /api/games`, `GET /api/game` |
+| Session cookie or `x-api-key` | `GET`/`PUT /api/preferences`, `POST /api/preferences/actions`, `GET /api/offer-end-dates` |
+| `x-api-key` only | All other `PUT` writes, `/api/telegram/deals`, `/api/telegram/deliveries/claim`, `/api/telegram/audit`, `/api/automation/runs` |
+| Telegram secret header | `POST /api/telegram/webhook` |
 
-## Content Filtering
+The `x-api-key` value must match `RATINGS_API_KEY`. Routes that `proxy.ts` lets through must check access themselves. When you add a route to the bypass list in `proxy.ts`, add its own check and a denial test.
 
-Games are classified in `lib/filters.ts`:
-- **Blocked**: Titles matching `/\b(hentai)\b/i` or dating context patterns — never shown to user
-- **Collections**: Titles matching `/\b(collection|bundle|\d+\s*in\s*1|mega\s+pack)\b/i` — shown in Collections tab
-- **Sports**: Games with category `Deportes` — shown in Sports tab
-- **Deals**: Everything else — shown in main Deals tab
+## Data and Writes
 
-Collections and Sports tabs fetch directly from Nintendo Solr API with tab-specific query filters (not client-side filtering of the main batch).
+- Each JSON document is one private Blob: `preferences.json`, `ratings.json`, `media.json`, `steam_ratings.json`, `curated-nintendolife.json`, `curated-ntdeals.json`, `telegram-deals.json`, and `offer-end-dates.json`.
+- The Blob plan has an operation limit. Avoid extra writes. Skip a write when nothing changed, and never write in a loop.
+- `PUT /api/ratings`, `/api/steam`, and `/api/media` merge the sent entries into the stored map with an ETag-conditional write. Send only changed games. Media and Steam also require `If-Match` from the last read.
+- Preference changes from the website and Telegram go through atomic actions (`lib/preferences-actions.ts`). `PUT /api/preferences` replaces the whole list and blocks large drops unless `x-force-overwrite: true` is sent.
 
-## IGDB Ratings
+## Frontend Behavior
 
-- **Storage**: `ratings.json` in Vercel Blob (alongside `preferences.json`)
-- **Source**: IGDB API (free, Twitch OAuth, 4 req/sec limit)
-- **Update**: Daily GitHub Actions worker
-- **Matching**: Title normalization + Levenshtein distance, ≥70% confidence threshold
-- **Display**: Critic badge (🎬), User badge (👤), Combined badge (⭐) — color-coded green/yellow/red
-- **Sort**: "Rating ★" (by combined score) and "Best Value" (price + rating)
-- **Batch**: 100 unrated games per cron run
+- Tabs: Deals, Collections, Sports, Thinking, Hidden, Watched, Few Reviews, Low Quality.
+- Default sort is Best Value: 70% Bayesian rating and 30% price score. Rating and value sorts load up to 3000 games and sort them in the browser.
+- The Deals tab shows only games with at least 100 combined IGDB and Steam votes, or a Nintendo Life pick. Hidden, thinking, watched-above-threshold, blocked, and low-quality games are excluded.
+- Thinking, Hidden, and Watched list every saved game. Games that are not in the loaded pages are fetched by ID through `GET /api/game?ids=` (at most 500 IDs per request).
+- A newer catalog request replaces older ones. Slow earlier responses are ignored.
+- UI text is English. Add new Spanish category translations to the `CATEGORIES` map in `lib/game-presentation.ts`.
 
-## Media Gallery
+## Automation
 
-- **Storage**: `media.json` in Vercel Blob
-- **Primary**: Nintendo game page scraping (`_gItems.push` pattern) — official HD screenshots
-- **Fallback**: IGDB `/screenshots` + `/game_videos` endpoints
-- **Videos**: YouTube trailers from IGDB (Nintendo Limelight videos not embeddable — DNS/service issues)
-- **Frontend**: Click game tile → detail modal with screenshot carousel + YouTube embed + IGDB link
-- **Indicators**: Game tiles show screenshot count and trailer availability badges
-- **Backfill**: `scripts/media-backfill.py` — commits each game's merged media and provider status to an ignored local SQLite run checkpoint before progress is reported; resume with `--resume <run-dir>`
-- **Coverage**: ~99% of games have screenshots, ~71% have YouTube trailers
+- `.github/workflows/ci.yml` runs on every push and pull request to `main`: lint, typecheck, unit tests, AIUP check, build, browser tests, and Python tests.
+- `.github/workflows/nintendo-deals-daily.yml` runs at 10:07 Europe/Madrid. It refreshes Steam scores, Nintendo Life picks, then runs `python -m automation.run_daily`. A manual run defaults to dry run.
+- `.github/workflows/nintendo-deals-maintenance.yml` runs one manual job: `ntdeals`, `steam`, `steam-refresh`, or `media`. It defaults to dry run.
+- `.github/workflows/dependabot-security-automerge.yml` tests and merges Dependabot security updates.
+- Telegram uses webhook delivery only. Never add a polling consumer.
+- A production scraper or worker run needs explicit approval that names the environment and run mode.
 
-## Telegram Alerts
+GitHub Actions secrets: `RATINGS_API_KEY`, `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, and `WORKSPACE_SECURITY_READ_TOKEN` (Dependabot workflow). The repository variable is `NINTENDO_DEALS_BASE_URL`.
 
-- **Bot**: `@nintendo_deals2_bot` (create via @BotFather)
-- **Trigger**: Daily GitHub Actions worker checks watched games against each configured threshold (`2€`, `5€`, `10€`)
-- **Format**: Game title, price, discount %, threshold, Nintendo URL
-- **Telegram callbacks**: Vercel `POST /api/telegram/webhook` validates the configured chat/user, applies atomic preference actions, and edits the original digest message.
-- **GitHub Actions**: `.github/workflows/nintendo-deals-daily.yml` runs the one-shot worker with `workflow_dispatch` for replay and a concurrency lock to prevent overlapping writes.
+Vercel environment variables: `ACCESS_PASSWORD`, `BLOB_READ_WRITE_TOKEN` (or `nintendo_READ_WRITE_TOKEN`), `RATINGS_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `NINTENDO_TELEGRAM_CHAT_ID`, and optional `NINTENDO_TELEGRAM_USER_ID`.
 
-## Recovered n8n Lineage and Replacement
+## Deployment
 
-The original n8n graph was not recovered. Historical IDs are retained only for forensic comparison:
-
-- `IQAxU4FrfJbU97N4` — previous daily ratings/alerts/digest workflow
-- `9MvabizSCzYJCVwn` — previous Telegram callback workflow
-- `VHlYChVKtFofIVdp` — superseded 06:00 workflow lineage
-
-The replacement is:
-
-- GitHub Actions runs `python automation/run_daily.py` at 10:00 Europe/Madrid.
-- Vercel handles Telegram `callback_query` updates at `/api/telegram/webhook`.
-- Telegram uses webhook delivery only; no polling consumer is allowed.
-
-**Required GitHub Actions secrets:**
-- `TWITCH_CLIENT_ID` — Twitch app Client ID for IGDB API
-- `TWITCH_CLIENT_SECRET` — Twitch app Client Secret
-- `RATINGS_API_KEY` — shared secret for PUT /api/ratings
-- `NINTENDO_DEALS_BASE_URL` — app base URL for deep links
-- `TELEGRAM_BOT_TOKEN` — bot token from @BotFather
-- `TELEGRAM_CHAT_ID` — destination chat for outbound alerts/digest
-
-**Required Vercel environment variables:**
-- `TELEGRAM_BOT_TOKEN` — bot token used by the webhook for callback responses
-- `TELEGRAM_WEBHOOK_SECRET` — Telegram webhook secret header value
-- `NINTENDO_TELEGRAM_CHAT_ID` — allowed Telegram chat ID
-- `NINTENDO_TELEGRAM_USER_ID` — optional allowed Telegram user ID
-
-## Nintendo Solr API
-
-- **Endpoint**: `https://searching.nintendo-europe.com/es/select`
-- **Locale**: `/es/` for Spanish market (EUR prices, Spanish descriptions)
-- **Base filters**: Switch games, on sale, 0–14.99 €, English language available, digital-only
-- **Tab queries**: Collections use Solr `q` with OR terms; Sports use `fq` category filter
-- **Search**: Uses Solr `q` parameter for full-text search
-- **Sort options**: popularity, discount %, price, title (rating/value sorted client-side)
-
-## Deployment (Vercel)
-
-- **Platform**: Vercel
-- **Region**: fra1 (Frankfurt)
-- **Auto-deploy**: OFF — use `npx vercel --prod --yes` to deploy
-- **URL**: https://nintendo-deals.vercel.app
-- **Env vars**: `ACCESS_PASSWORD`, `nintendo_READ_WRITE_TOKEN` (Blob), `RATINGS_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `NINTENDO_TELEGRAM_CHAT_ID`
-
-## Conventions
-
-- UI language: English (categories translated from Spanish via `CAT_ES_TO_EN` map)
-- Prices: EUR (Spanish eShop)
-- Descriptions: Spanish (from ES Solr endpoint — trade-off for correct prices)
-- Preferences stored in Vercel Blob (private store, single `preferences.json` file)
-- Ratings stored in Vercel Blob (private store, single `ratings.json` file)
-- Media stored in Vercel Blob (private store, single `media.json` file)
-- Blob has ~2s eventual consistency on overwrites; reads use direct URL fetch with cache-busting
-- GitHub Actions uses a concurrency group so whole-map ratings writes cannot overlap
-- Optimistic updates: Client updates state immediately, persists to Blob in background
-- Watch thresholds: 2€, 5€, 10€
-- "Thinking about it" list: games bookmarked for later, hidden from Deals tab
-- Tabs: Deals | Collections | Sports | Thinking | Hidden | Watched
-- Infinite scroll via IntersectionObserver (no "Load more" button)
-- Header deal counter shows filtered main-page count (excludes hidden, watched, thinking)
-- Rating badges show review count; ≤1 user review shows ⚠ warning
-- Sort by rating/value penalizes games with ≤1 user review
-- IGDB matching uses `title_master_s` from Nintendo API (English titles) for better coverage
-- Rating/value sorts fetch ALL games (paginating Solr's 1000-row cap) for true full-catalog sorting
-- Bayesian average: `B = (v/(v+m))×R + (m/(v+m))×C` where m=10, C=global mean (~68.8), dampens low-review outliers
-- Tiered sorting: confident (100+ total reviews) first, then low-review, then unrated
-- Confidence threshold: 100 total votes (sum of IGDB rating_count + Steam votes)
-- Default sort: Best Value (70% Bayesian + 30% price score)
-- Steam Ratings: fetched via Steam Store Search API (`scripts/steam-backfill.py`), stored in `steam_ratings.json`, ~60% match rate
-- Curated Deals: scraped from NintendoLife (`scripts/scrape-curated.py`), stored as `CuratedMap` in `curated.json` (keyed by fs_id, includes review text, rank, source URL). 48/50 top games matched. Curated games pinned to top of Deals tab.
-- "Few Reviews" tab: isolates games with < 100 total reviews (IGDB + Steam combined)
-- `lib/sort-utils.ts`: `bayesianScore()`, `computeGlobalMean()`, `normalizeTitle()` utilities
-- Virtual scroll for rating/value sorts: 48 at a time from full sorted array in memory
+- Production URL: https://nintendo-deals.vercel.app
+- Vercel auto-deploy to production is off. A push to `main` creates a preview only.
+- A production deploy needs explicit user approval. After a deploy, run read-only checks only: `/login`, `GET /api/ratings`, and an unauthenticated `GET /api/preferences` that must return 401.
+- When an API contract changes, deploy the API before the worker or scripts that depend on it.
 
 ## Critical Rules
 
-1. **No secrets in code** — all sensitive values via environment variables
-2. **No force push** — public repo
-3. **Verify builds** — `npx tsc --noEmit` before deploying
-4. **Test API changes** — `curl` against deployed endpoints
-5. **Categories**: Always add new ES→EN translations to `CAT_ES_TO_EN` in GameCard.tsx
-6. **Ratings/Media/Preferences Actions API**: automation writes require `x-api-key` header matching `RATINGS_API_KEY` env var
-7. **Telegram**: Use webhook delivery only; never add a polling consumer beside `/api/telegram/webhook`
-8. **GitHub Actions**: Secrets are passed through the job environment and never written to workflow YAML or logs
+1. Keep secrets in environment variables only.
+2. Do not force push. This is a public repository.
+3. Run the commands in Commands before you ask to deploy.
+4. Use synthetic data in tests. Never write production data during verification.
+5. Every change to authentication, an API, or a write path needs a success test and a denial or failure test.
+6. Update `docs/requirements.md` with every behavior change. `npm run check:aiup` fails otherwise.
 
-## See Also
+## History
 
-- [README.md](README.md) — Setup and usage
-- [CHANGELOG.md](CHANGELOG.md) — Version history
+The previous n8n workflows were replaced by GitHub Actions and the Vercel webhook. Their IDs remain only for forensic comparison: `IQAxU4FrfJbU97N4` (daily), `9MvabizSCzYJCVwn` (Telegram callback), and `VHlYChVKtFofIVdp` (old 06:00 schedule). See [CHANGELOG.md](CHANGELOG.md) and [README.md](README.md).
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
