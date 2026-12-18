@@ -31,4 +31,11 @@ describe('conditional enrichment publication', () => {
     expect(store.data['3']).toBeUndefined();
     expect(store.data['2']).toEqual({ title: 'Concurrent' });
   });
+  it('skips the Blob write when the merge changes nothing', async () => {
+    const changed = await updatePrivateJsonMap('ratings.json', { '1': { title: 'Retained' } }, 'synthetic');
+    expect(changed).toBe(false);
+    expect(store.revision).toBe(1);
+    expect(await updatePrivateJsonMap('ratings.json', { '1': { title: 'Updated' } }, 'synthetic')).toBe(true);
+    expect(store.revision).toBe(2);
+  });
 });

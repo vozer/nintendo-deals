@@ -7,6 +7,12 @@ export const dynamic = 'force-dynamic';
 const VALID_SORTS: SortOption[] = ['discount', 'price_asc', 'price_desc', 'title', 'popularity', 'rating', 'value'];
 const SERVER_SORT_MAP: Partial<Record<SortOption, SortOption>> = { rating: 'popularity', value: 'popularity' };
 
+function integerParam(raw: string | null, fallback: number, min: number, max: number): number {
+  const value = Number(raw);
+  if (raw === null || raw.trim() === '' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
 
@@ -14,9 +20,9 @@ export async function GET(req: NextRequest) {
   const sort: SortOption = VALID_SORTS.includes(sortParam as SortOption)
     ? (sortParam as SortOption)
     : 'popularity';
-  const search = searchParams.get('search') || undefined;
-  const start = Math.max(0, Number(searchParams.get('start') || 0));
-  const rows = Math.min(3000, Math.max(1, Number(searchParams.get('rows') || 48)));
+  const search = searchParams.get('search')?.slice(0, 200) || undefined;
+  const start = integerParam(searchParams.get('start'), 0, 0, 100_000);
+  const rows = integerParam(searchParams.get('rows'), 48, 1, 3000);
 
   try {
     const serverSort = SERVER_SORT_MAP[sort] || sort;

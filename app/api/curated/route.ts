@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { hasValidApiKey } from '@/lib/request-auth';
 import { CuratedEntry, CuratedMap, CuratedSources } from '@/lib/types';
 import { getCuratedSources, saveCuratedSource } from '@/lib/curated-storage';
 
@@ -61,9 +62,7 @@ function validEntries(value: unknown, source: string): value is CuratedMap {
 }
 
 export async function PUT(req: NextRequest) {
-  const apiKey = req.headers.get('x-api-key');
-  const expectedKey = process.env.RATINGS_API_KEY;
-  if (!expectedKey || apiKey !== expectedKey) {
+  if (!hasValidApiKey(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

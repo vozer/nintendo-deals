@@ -434,8 +434,24 @@ def fetch_watched_games(
     return list(games_by_id.values())
 
 
+def publish_rating_updates(base_url: str, api_key: str, updates: dict[str, Any]) -> None:
+    # Send only changed games; the API merges them, so concurrent writers cannot erase each other.
+    if not updates:
+        return
+    request_json(
+        f"{base_url.rstrip('/')}/api/ratings",
+        method="PUT",
+        payload=updates,
+        headers={"x-api-key": api_key},
+        timeout=45,
+    )
+
+
 def fetch_app_json(base_url: str, path: str) -> Any:
-    return request_json(f"{base_url.rstrip('/')}{path}", timeout=30)
+    # Private snapshots such as preferences require the automation key; public ones ignore it.
+    api_key = os.environ.get("RATINGS_API_KEY", "").strip()
+    headers = {"x-api-key": api_key} if api_key else None
+    return request_json(f"{base_url.rstrip('/')}{path}", headers=headers, timeout=30)
 
 
 def fetch_igdb_token(client_id: str, client_secret: str) -> str:
@@ -1046,14 +1062,8 @@ def run() -> dict[str, int]:
     ratings_api_key = require_env("RATINGS_API_KEY")
     run_id = current_run_id()
     set_run_stage("ratings_publish")
-    if updates and not dry_run:
-        request_json(
-            f"{base_url.rstrip('/')}/api/ratings",
-            method="PUT",
-            payload=merged_ratings,
-            headers={"x-api-key": ratings_api_key},
-            timeout=45,
-        )
+    if not dry_run:
+        publish_rating_updates(base_url, ratings_api_key, updates)
     if offer_end_date_refresh_failed == 0 and not dry_run:
         set_run_stage("offer_end_date_publish")
         try:

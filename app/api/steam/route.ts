@@ -1,5 +1,6 @@
 import { snapshotRevision, SnapshotConflictError } from '@/lib/blob-json';
 import { NextRequest, NextResponse } from 'next/server';
+import { hasValidApiKey } from '@/lib/request-auth';
 import { getSteamRatings, saveSteamRatings } from '@/lib/steam-storage';
 import { isSteamSnapshot } from '@/lib/snapshot-validation';
 
@@ -18,10 +19,7 @@ export async function GET() {
 }
 
 export async function PUT(req: NextRequest) {
-  const apiKey = req.headers.get('x-api-key');
-  const expectedKey = process.env.RATINGS_API_KEY;
-
-  if (!expectedKey || apiKey !== expectedKey) {
+  if (!hasValidApiKey(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

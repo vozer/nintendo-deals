@@ -88,6 +88,7 @@ export async function telegramRequest(
   try {
     const response = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(15_000),
     });
     responseStatus = response.status;
     data = await response.json() as Record<string, unknown>;

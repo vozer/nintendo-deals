@@ -11,6 +11,6 @@ export async function getSteamRatings(): Promise<SteamRatingsMap> {
   return readPrivateJsonMap<SteamRatingsMap>(STEAM_KEY, getToken());
 }
 
-export async function saveSteamRatings(ratings: SteamRatingsMap, revision?: string): Promise<void> {
-  await updatePrivateJsonMap(STEAM_KEY, ratings, getToken(), revision, (old, next) => ({ ...old, ...next }));
+export async function saveSteamRatings(ratings: SteamRatingsMap, revision?: string): Promise<boolean> {
+  return updatePrivateJsonMap(STEAM_KEY, ratings, getToken(), revision, (old, next) => ({ ...old, ...next }));
 }

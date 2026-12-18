@@ -40,7 +40,11 @@ function isDestructiveDrop(before: number, after: number): boolean {
   return dropped >= 3 && dropped / before > 0.5;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!await isAuthorizedRequest(req)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
   try {
     const prefs = await getPreferences();
     return NextResponse.json(prefs, {

@@ -32,6 +32,7 @@ async function fetchTitleFromNintendo(fsId: string): Promise<string | null> {
   try {
     const res = await fetch(`https://searching.nintendo-europe.com/es/select?${params}`, {
       cache: 'no-store',
+      signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return null;
 

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { hasValidApiKey } from '@/lib/request-auth';
 import { getRatings, saveRatings } from '@/lib/ratings-storage';
+import { SnapshotConflictError } from '@/lib/blob-json';
 import { isRatingsSnapshot } from '@/lib/snapshot-validation';
 
 export const dynamic = 'force-dynamic';
@@ -16,33 +18,22 @@ export async function GET() {
   }
 }
 
+// PUT merges the sent entries into the stored map; entries it does not mention are kept.
 export async function PUT(req: NextRequest) {
-  const apiKey = req.headers.get('x-api-key');
-  const expectedKey = process.env.RATINGS_API_KEY;
-
-  if (!expectedKey || apiKey !== expectedKey) {
+  if (!hasValidApiKey(req)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
   try {
-    const ratings: unknown = await req.json();
-    if (!isRatingsSnapshot(ratings)) {
+    const updates: unknown = await req.json();
+    if (!isRatingsSnapshot(updates)) {
       return NextResponse.json({ error: 'Invalid ratings snapshot' }, { status: 400 });
     }
-    const count = Object.keys(ratings).length;
 
-    const existing = await getRatings();
-    const existingCount = Object.keys(existing).length;
-    if (existingCount > 100 && count < existingCount * 0.5) {
-      return NextResponse.json(
-        { error: `Refusing destructive write: would drop from ${existingCount} to ${count} entries. Use x-force-overwrite: true header to override.` },
-        { status: 400 },
-      );
-    }
-
-    await saveRatings(ratings);
-    return NextResponse.json({ saved: count });
+    const written = await saveRatings(updates);
+    return NextResponse.json({ saved: Object.keys(updates).length, written });
   } catch (error) {
+    if (error instanceof SnapshotConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
     console.error('Failed to save ratings:', error);
     return NextResponse.json(
       { error: 'Failed to save ratings' },

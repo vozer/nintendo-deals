@@ -39,6 +39,12 @@ vi.mock('@vercel/blob', () => ({
 import { GET, PUT } from '../route';
 import { POST } from './route';
 
+function readRequest(apiKey = 'test-api-key') {
+  return new NextRequest('https://nintendo-deals.test/api/preferences', {
+    headers: apiKey ? { 'x-api-key': apiKey } : {},
+  });
+}
+
 function request(body: unknown, apiKey = 'test-api-key') {
   return new NextRequest('https://nintendo-deals.test/api/preferences/actions', {
     method: 'POST',
@@ -70,11 +76,17 @@ describe('preference action API', () => {
 
     expect(hide.status).toBe(200);
     expect(think.status).toBe(200);
-    const response = await GET();
+    const response = await GET(readRequest());
     const preferences = await response.json();
     expect(preferences.hiddenGames).toContain('1001');
     expect(preferences.thinkingAbout).toContain('1002');
     expect(preferences.telegram).toBeUndefined();
+  });
+
+  it('denies anonymous and wrong-key preference reads', async () => {
+    expect((await GET(readRequest(''))).status).toBe(401);
+    expect((await GET(readRequest('wrong-key'))).status).toBe(401);
+    expect((await GET(readRequest())).status).toBe(200);
   });
 
   it('denies anonymous mutation requests', async () => {
@@ -115,7 +127,7 @@ describe('preference action API', () => {
   it('returns unavailable rather than an empty preference snapshot when reads fail', async () => {
     blobStore.failReads = true;
 
-    const response = await GET();
+    const response = await GET(readRequest());
 
     expect(response.status).toBe(500);
   });

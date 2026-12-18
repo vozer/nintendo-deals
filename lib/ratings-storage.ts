@@ -1,6 +1,5 @@
-import { put } from '@vercel/blob';
 import { RatingsMap } from './types';
-import { readPrivateJsonMap } from './blob-json';
+import { readPrivateJsonMap, updatePrivateJsonMap } from './blob-json';
 
 const RATINGS_KEY = 'ratings.json';
 
@@ -12,13 +11,6 @@ export async function getRatings(): Promise<RatingsMap> {
   return readPrivateJsonMap<RatingsMap>(RATINGS_KEY, getToken());
 }
 
-export async function saveRatings(ratings: RatingsMap): Promise<void> {
-  await put(RATINGS_KEY, JSON.stringify(ratings), {
-    access: 'private',
-    contentType: 'application/json',
-    addRandomSuffix: false,
-    allowOverwrite: true,
-    cacheControlMaxAge: 0,
-    token: getToken(),
-  });
+export async function saveRatings(updates: RatingsMap): Promise<boolean> {
+  return updatePrivateJsonMap(RATINGS_KEY, updates, getToken());
 }

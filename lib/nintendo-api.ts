@@ -38,6 +38,7 @@ const SORT_MAP: Record<SortOption, string> = {
 };
 
 const SOLR_MAX_ROWS = 1000;
+const SOLR_TIMEOUT_MS = 20_000;
 
 async function withEnglishCopy(games: NintendoGame[]): Promise<NintendoGame[]> {
   const english = new Map<string, string>();
@@ -94,7 +95,7 @@ export async function fetchDeals(options: {
       q: baseQ, fq, sort: sortStr,
       start: String(start), rows: String(rows), wt: 'json',
     });
-    const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store' });
+    const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store', signal: AbortSignal.timeout(SOLR_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`Nintendo API error: ${res.status}`);
     const data = await res.json();
     const games = (data.response.docs as NintendoGame[]).filter(isWithinDealPriceCap);
@@ -111,7 +112,7 @@ export async function fetchDeals(options: {
       q: baseQ, fq, sort: sortStr,
       start: String(offset), rows: String(batch), wt: 'json',
     });
-    const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store' });
+    const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store', signal: AbortSignal.timeout(SOLR_TIMEOUT_MS) });
     if (!res.ok) throw new Error(`Nintendo API error: ${res.status}`);
     const data = await res.json();
     total = data.response.numFound as number;
@@ -141,12 +142,33 @@ export async function fetchGameById(fsId: string): Promise<NintendoGame | null> 
     wt: 'json',
   });
 
-  const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store' });
+  const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store', signal: AbortSignal.timeout(SOLR_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`Nintendo API error: ${res.status}`);
 
   const data = await res.json();
   const doc = (data?.response?.docs || [])[0] as NintendoGame | undefined;
   return doc ? (await withEnglishCopy([doc]))[0] : null;
+}
+
+export const MAX_LOOKUP_IDS = 500;
+const LOOKUP_BATCH = 100;
+
+// Looks up saved games regardless of price or sale state so personal lists stay complete.
+export async function fetchGamesByIds(fsIds: string[]): Promise<NintendoGame[]> {
+  const ids = [...new Set(fsIds.map((id) => String(id).trim()).filter((id) => /^\d{1,20}$/.test(id)))].slice(0, MAX_LOOKUP_IDS);
+  const batches: string[][] = [];
+  for (let start = 0; start < ids.length; start += LOOKUP_BATCH) batches.push(ids.slice(start, start + LOOKUP_BATCH));
+  const results = await Promise.all(batches.map(async (batch) => {
+    const params = new URLSearchParams({
+      q: '*', fq: `type:GAME AND ${ORIGINAL_SWITCH_FILTER} AND fs_id:(${batch.join(' OR ')})`,
+      rows: String(batch.length), wt: 'json',
+    });
+    const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store', signal: AbortSignal.timeout(SOLR_TIMEOUT_MS) });
+    if (!res.ok) throw new Error(`Nintendo API error: ${res.status}`);
+    const data = await res.json();
+    return ((data?.response?.docs ?? []) as NintendoGame[]).filter((game) => batch.includes(String(game.fs_id)));
+  }));
+  return withEnglishCopy(results.flat());
 }
 
 async function fetchSearchResults(query: string, start: number, maxRows: number): Promise<GamesResponse> {
@@ -164,7 +186,7 @@ async function fetchSearchResults(query: string, start: number, maxRows: number)
     wt: 'json',
   });
 
-  const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store' });
+  const res = await fetch(`${NINTENDO_SOLR_URL}?${params}`, { cache: 'no-store', signal: AbortSignal.timeout(SOLR_TIMEOUT_MS) });
   if (!res.ok) throw new Error(`Nintendo API error: ${res.status}`);
   const data = await res.json();
   return { games: await withEnglishCopy(data.response.docs as NintendoGame[]), total: data.response.numFound as number };

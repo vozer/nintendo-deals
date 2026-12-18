@@ -14,6 +14,16 @@ import SortSelect from './SortSelect';
 
 type ViewTab = 'deals' | 'collections' | 'sports' | 'thinking' | 'hidden' | 'watched' | 'low_confidence' | 'shovelware';
 type CurationKind = 'nintendolife' | 'ntdeals' | null;
+type SavedTab = 'thinking' | 'hidden' | 'watched';
+type SavedLookupState = { loading: boolean; error: boolean; missing: Set<string> };
+
+const SAVED_LOOKUP_CHUNK = 500;
+const isSavedTab = (tab: ViewTab): tab is SavedTab => tab === 'thinking' || tab === 'hidden' || tab === 'watched';
+
+function savedIdsFor(tab: SavedTab, prefs: Preferences): string[] {
+  const ids = tab === 'thinking' ? prefs.thinkingAbout ?? [] : tab === 'hidden' ? prefs.hiddenGames : Object.keys(prefs.watchGames);
+  return [...ids].reverse();
+}
 
 const DEFAULT_PREFS: Preferences = { hiddenGames: [], watchGames: {}, thinkingAbout: [] };
 const EMPTY_CURATED: CuratedSources = { nintendolife: {}, ntdeals: {} };
@@ -63,15 +73,22 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
   const sentinelRef = useRef<HTMLDivElement>(null);
   const deepLinkHandledRef = useRef(false);
   const deepLinkLookupStartedRef = useRef(false);
+  const [savedGames, setSavedGames] = useState<Record<string, NintendoGame>>({});
+  const [savedLookup, setSavedLookup] = useState<SavedLookupState>({ loading: false, error: false, missing: new Set() });
+  const requestedSavedIdsRef = useRef(new Set<string>());
   const [preferenceFeedback, setPreferenceFeedback] = useState<Record<string, PreferenceFeedback>>({});
   const failedActionsRef = useRef<Record<string, { payload: PreferenceActionRequest; thinkingTarget: boolean }>>({});
   const pendingActionsRef = useRef(new Set<string>());
   const preferenceActionQueueRef = useRef<Promise<void>>(Promise.resolve());
+  // A newer request supersedes older ones so slow responses cannot overwrite fresher results.
+  const requestSeqRef = useRef({ main: 0, collections: 0, sports: 0 });
 
   const isSearch = search.trim().length > 0;
   const isClientSort = (sort === 'rating' || sort === 'value') && !isSearch;
 
   const fetchMainGames = useCallback(async (start = 0, append = false) => {
+    const requestId = ++requestSeqRef.current.main;
+    const isCurrent = () => requestId === requestSeqRef.current.main;
     if (!append) setLoading(true);
     else setLoadingMore(true);
 
@@ -83,6 +100,7 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       const res = await fetch(`/api/games?${params}`);
       if (!res.ok) throw new Error('Failed to fetch');
       const data = await res.json();
+      if (!isCurrent()) return;
 
       if (append) {
         setAllGames((prev) => [...prev, ...data.games]);
@@ -92,10 +110,12 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       setAllTotal(data.total);
       setError('');
     } catch {
-      setError('Failed to load games from Nintendo. Try refreshing.');
+      if (isCurrent()) setError('Failed to load games from Nintendo. Try refreshing.');
     } finally {
-      setLoading(false);
-      setLoadingMore(false);
+      if (isCurrent()) {
+        setLoading(false);
+        setLoadingMore(false);
+      }
     }
   }, [sort, search, isClientSort, isSearch]);
 
@@ -104,9 +124,11 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       const serverSort = sort === 'rating' || sort === 'value' ? 'popularity' : sort;
       const params = new URLSearchParams({ sort: serverSort, rows: '48', start: String(start), tab: 'collections' });
       if (search) params.set('search', search);
+      const requestId = ++requestSeqRef.current.collections;
       const res = await fetch(`/api/games?${params}`);
       if (!res.ok) return;
       const data = await res.json();
+      if (requestId !== requestSeqRef.current.collections) return;
       if (append) {
         setCollectionGames((prev) => [...prev, ...data.games]);
       } else {
@@ -124,9 +146,11 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       const serverSort = sort === 'rating' || sort === 'value' ? 'popularity' : sort;
       const params = new URLSearchParams({ sort: serverSort, rows: '48', start: String(start), tab: 'sports' });
       if (search) params.set('search', search);
+      const requestId = ++requestSeqRef.current.sports;
       const res = await fetch(`/api/games?${params}`);
       if (!res.ok) return;
       const data = await res.json();
+      if (requestId !== requestSeqRef.current.sports) return;
       if (append) {
         setSportsGames((prev) => [...prev, ...data.games]);
       } else {
@@ -286,6 +310,47 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       }
     })();
   }, [initialGameId, detailGame, allGames, collectionGames, sportsGames, loading]);
+
+  const gameIndex = useMemo(() => {
+    const index = new Map<string, NintendoGame>();
+    for (const game of [...Object.values(savedGames), ...sportsGames, ...collectionGames, ...allGames]) index.set(game.fs_id, game);
+    return index;
+  }, [savedGames, sportsGames, collectionGames, allGames]);
+
+  // Personal lists include games outside the loaded deal pages, such as watched games above the deal price cap.
+  const loadSavedGames = useCallback(async (ids: string[]) => {
+    ids.forEach((id) => requestedSavedIdsRef.current.add(id));
+    setSavedLookup((prev) => ({ ...prev, loading: true, error: false }));
+    try {
+      const found: NintendoGame[] = [];
+      for (let start = 0; start < ids.length; start += SAVED_LOOKUP_CHUNK) {
+        const chunk = ids.slice(start, start + SAVED_LOOKUP_CHUNK);
+        const res = await fetch(`/api/game?ids=${chunk.join(',')}`, { signal: AbortSignal.timeout(30_000) });
+        if (!res.ok) throw new Error('Saved game lookup failed');
+        const data = await res.json();
+        if (!Array.isArray(data?.games)) throw new Error('Invalid saved game lookup');
+        found.push(...data.games);
+      }
+      const foundIds = new Set(found.map((game) => game.fs_id));
+      setSavedGames((prev) => ({ ...prev, ...Object.fromEntries(found.map((game) => [game.fs_id, game])) }));
+      setSavedLookup((prev) => ({ loading: false, error: false,
+        missing: new Set([...prev.missing, ...ids.filter((id) => !foundIds.has(id))]) }));
+    } catch {
+      ids.forEach((id) => requestedSavedIdsRef.current.delete(id));
+      setSavedLookup((prev) => ({ ...prev, loading: false, error: true }));
+    }
+  }, []);
+
+  const retrySavedLookup = () => setSavedLookup((prev) => ({ ...prev, error: false }));
+
+  useEffect(() => {
+    if (!isSavedTab(activeTab) || savedLookup.loading || savedLookup.error) return;
+    const missing = savedIdsFor(activeTab, preferences)
+      .filter((id) => !gameIndex.has(id) && !requestedSavedIdsRef.current.has(id));
+    if (!missing.length) return;
+    const timer = window.setTimeout(() => { void loadSavedGames(missing); }, 0);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, preferences, gameIndex, savedLookup.loading, savedLookup.error, loadSavedGames]);
 
   function handleSearchChange(value: string) {
     setSearch(value);
@@ -531,11 +596,11 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
           return true;
         });
       case 'thinking':
-        return allGames.filter((g) => preferences.thinkingAbout?.includes(g.fs_id));
       case 'hidden':
-        return allGames.filter((g) => preferences.hiddenGames.includes(g.fs_id));
       case 'watched':
-        return allGames.filter((g) => g.fs_id in preferences.watchGames);
+        return savedIdsFor(activeTab, preferences)
+          .map((id) => gameIndex.get(id))
+          .filter((game): game is NintendoGame => game !== undefined);
       case 'low_confidence':
         return lowConfidenceGames;
       case 'shovelware':
@@ -543,7 +608,7 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
       default:
         return [];
     }
-  }, [activeTab, dealsGames, collectionGames, sportsGames, allGames, preferences, lowConfidenceGames, shovelwareGames]);
+  }, [activeTab, dealsGames, collectionGames, sportsGames, gameIndex, preferences, lowConfidenceGames, shovelwareGames]);
 
   const globalMean = useMemo(() => computeGlobalMean(ratings), [ratings]);
 
@@ -632,14 +697,14 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
               ? `${dealsGames.length} results`
               : `${dealsGames.length.toLocaleString()} deals`}
           </span>
-          <button data-browse-focus onClick={handleLogout} className="text-white/70 hover:text-white transition-colors" title="Logout">
+          <button data-browse-focus onClick={handleLogout} className="text-white/70 hover:text-white transition-colors" title="Logout" aria-label="Log out">
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
           </button>
         </div>
       </header>
 
       <div className="bg-white px-4 sm:px-8 py-3 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center border-b border-gray-100">
-        <SearchBar key={search} value={search} onChange={handleSearchChange} />
+        <SearchBar value={search} onChange={handleSearchChange} />
         <SortSelect value={sort} onChange={handleSortChange} />
       </div>
 
@@ -745,7 +810,16 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
               Try again
             </button>
           </div>
-        ) : displayGames.length === 0 ? (
+        ) : isSavedTab(activeTab) && savedLookup.error && displayGames.length === 0 ? (
+          <div className="text-center py-20">
+            <p className="text-red-500 text-sm">Could not load your saved games from Nintendo.</p>
+            <button onClick={retrySavedLookup} className="mt-4 text-sm text-[#E60012] font-medium hover:underline">
+              Try again
+            </button>
+          </div>
+        ) : isSavedTab(activeTab) && savedLookup.loading && displayGames.length === 0 ? (
+          <p role="status" className="text-center py-20 text-gray-400 text-sm">Loading your saved games...</p>
+        ) : displayGames.length === 0 && !(isSavedTab(activeTab) && savedIdsFor(activeTab, preferences).length > 0) ? (
           <div className="text-center py-20">
             <p className="text-gray-400 text-sm">
               {activeTab === 'hidden' ? 'No hidden games yet.' :
@@ -796,6 +870,23 @@ export default function DealsClient({ initialGameId }: DealsClientProps) {
                 )}
               </div>
             )}
+
+            {isSavedTab(activeTab) && (() => {
+              const ids = savedIdsFor(activeTab, preferences);
+              const missing = ids.filter((id) => savedLookup.missing.has(id)).length;
+              return (
+                <div role="status" className="mt-6 space-y-1 text-sm text-gray-500">
+                  {savedLookup.loading && <p>Loading more saved games...</p>}
+                  {savedLookup.error && (
+                    <p className="text-red-500">
+                      Some saved games could not be loaded.{' '}
+                      <button onClick={retrySavedLookup} className="text-[#E60012] font-medium hover:underline">Try again</button>
+                    </p>
+                  )}
+                  {missing > 0 && <p>{missing} saved {missing === 1 ? 'game is' : 'games are'} no longer in the Nintendo catalog.</p>}
+                </div>
+              );
+            })()}
 
             {activeTab === 'watched' && displayGames.length > 0 && (
               <div className="mt-6 p-4 bg-amber-50 rounded-xl">

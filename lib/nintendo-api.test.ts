@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchDeals, fetchGameById } from './nintendo-api';
+import { fetchDeals, fetchGameById, fetchGamesByIds } from './nintendo-api';
 
 function mockNintendoResponse(docs: Record<string, unknown>[] = []) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -70,4 +70,27 @@ describe('Nintendo catalog requests', () => {
     const filter = new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('fq') || '';
     expect(filter).toContain('-system_type:nintendoswitch2');
   });
+
+  it('looks up saved games in batches of 100 without sale or price filters', async () => {
+    const ids = Array.from({ length: 150 }, (_, index) => String(1000 + index));
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const fq = new URL(String(input)).searchParams.get('fq') ?? '';
+      const requested = /fs_id:\(([^)]*)\)/.exec(fq)?.[1].split(' OR ') ?? [];
+      const docs = new URL(String(input)).pathname.startsWith('/en/')
+        ? [] : requested.map((fs_id) => ({ fs_id, price_discounted_f: 39.99, price_has_discount_b: false }));
+      return Response.json({ response: { numFound: docs.length, docs } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const games = await fetchGamesByIds([...ids, ids[0], 'not-an-id']);
+
+    expect(games.map((game) => game.fs_id)).toEqual(ids);
+    const spanish = fetchMock.mock.calls.map(([input]) => new URL(String(input))).filter((url) => url.pathname.startsWith('/es/'));
+    expect(spanish).toHaveLength(2);
+    for (const url of spanish) {
+      expect(url.searchParams.get('fq')).not.toContain('price_has_discount_b');
+      expect(url.searchParams.get('fq')).not.toContain('price_discounted_f');
+    }
+  });
 });
+

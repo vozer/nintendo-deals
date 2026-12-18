@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 interface SearchBarProps {
   value: string;
@@ -10,6 +10,8 @@ interface SearchBarProps {
 export default function SearchBar({ value, onChange }: SearchBarProps) {
   const [localValue, setLocalValue] = useState(value);
   const timerRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  useEffect(() => () => clearTimeout(timerRef.current), []);
 
   function handleChange(newValue: string) {
     setLocalValue(newValue);
@@ -39,11 +41,14 @@ export default function SearchBar({ value, onChange }: SearchBarProps) {
         value={localValue}
         onChange={(e) => handleChange(e.target.value)}
         placeholder="Search games..."
+        aria-label="Search games"
         data-game-search
         className="bg-transparent w-full text-sm text-gray-900 placeholder-gray-400 outline-none"
       />
       {localValue && (
         <button
+          type="button"
+          aria-label="Clear search"
           onClick={() => handleChange('')}
           className="text-gray-400 hover:text-gray-600 shrink-0"
         >
