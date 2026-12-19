@@ -92,7 +92,7 @@ class DailyArrivalTests(unittest.TestCase):
                "TELEGRAM_CHAT_ID": "88", "NINTENDO_DEALS_BASE_URL": "https://app.test",
                "NINTENDO_DEALS_SUMMARY_PATH": ""}
         with patch.dict(os.environ, env), patch("urllib.request.urlopen", side_effect=transport):
-            if fail_photo or (already_claimed and not confirmed):
+            if fail_photo:
                 with self.assertRaises((TimeoutError, RuntimeError)):
                     run()
                 summary = None
@@ -115,9 +115,8 @@ class DailyArrivalTests(unittest.TestCase):
         self.assertEqual(summary["new_deals_sent"], 1)
         self.assertEqual(summary["digest_messages_sent"], 1)
         self.assertEqual(summary["offer_messages_sent"], 1)
-        self.assertEqual([event["kind"] for event in audits], [
-            "telegram.request.attempt", "telegram.request.result",
-        ])
+        self.assertEqual([event["kind"] for event in audits], ["telegram.request.result"])
+        self.assertEqual(audits[0]["request"]["method"], "sendPhoto")
         self.assertTrue(any(url.endswith("/api/telegram/deals") and method == "PUT" for url, method, _ in calls))
 
     def test_quiet_baseline_sends_no_historical_digest(self):
@@ -143,11 +142,16 @@ class DailyArrivalTests(unittest.TestCase):
         self.assertTrue(any(url.endswith("/api/telegram/deals") and method == "PUT" for url, method, _ in calls))
 
     def test_unresolved_claim_or_ambiguous_send_never_commits_offer_snapshot(self):
-        for kwargs in ({"already_claimed": True, "confirmed": False}, {"fail_photo": True}):
-            with self.subTest(kwargs=kwargs):
-                calls, _, _ = self.execute(**kwargs)
-                self.assertFalse(any(url.endswith("/api/telegram/deals") and method == "PUT"
-                                     for url, method, _ in calls))
+        calls, _, _ = self.execute(fail_photo=True)
+        self.assertFalse(any(url.endswith("/api/telegram/deals") and method == "PUT"
+                             for url, method, _ in calls))
+
+    def test_unknown_prior_attempt_is_skipped_counted_and_does_not_block_the_run(self):
+        calls, _, summary = self.execute(already_claimed=True, confirmed=False)
+        self.assertFalse(any(url.endswith(("/sendPhoto", "/sendMessage")) for url, _, _ in calls))
+        self.assertEqual(summary["offer_messages_sent"], 0)
+        self.assertEqual(summary["unresolved_deliveries"], 1)
+        self.assertTrue(any(url.endswith("/api/telegram/deals") and method == "PUT" for url, method, _ in calls))
 
     def test_direct_watched_lookup_remains_an_alert_backstop_when_full_catalog_omits_game(self):
         calls, _, summary = self.execute(watched_backstop=True)

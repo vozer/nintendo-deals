@@ -75,13 +75,8 @@ export async function telegramRequest(
   context: { source?: string; correlation_id?: string } = {},
 ): Promise<Record<string, unknown>> {
   const requestId = randomUUID();
-  const timestamp = new Date().toISOString();
   const auditContext = { source: context.source || 'vercel_webhook', ...context };
-  await appendTelegramAuditEvent({
-    event_id: `telegram-request:${requestId}:attempt`, occurred_at: timestamp, direction: 'outbound',
-    kind: 'telegram.request.attempt', correlation_id: context.correlation_id,
-    request: { ...auditContext, method, payload },
-  });
+  const request = { ...auditContext, method, payload };
 
   let responseStatus: number | null = null;
   let data: Record<string, unknown>;
@@ -95,7 +90,7 @@ export async function telegramRequest(
   } catch (error) {
     await appendTelegramAuditEvent({
       event_id: `telegram-request:${requestId}:result`, occurred_at: new Date().toISOString(), direction: 'outbound',
-      kind: 'telegram.request.result', correlation_id: context.correlation_id,
+      kind: 'telegram.request.result', correlation_id: context.correlation_id, request,
       response: { outcome: 'unknown', http_status: responseStatus, error: error instanceof Error ? error.message : 'NetworkError' },
     });
     throw error;
@@ -104,7 +99,7 @@ export async function telegramRequest(
   const isNotModified = typeof data.description === 'string' && data.description.toLowerCase().includes('message is not modified');
   await appendTelegramAuditEvent({
     event_id: `telegram-request:${requestId}:result`, occurred_at: new Date().toISOString(), direction: 'outbound',
-    kind: 'telegram.request.result', correlation_id: context.correlation_id,
+    kind: 'telegram.request.result', correlation_id: context.correlation_id, request,
     response: { outcome: responseStatus < 300 && data.ok === true || isNotModified ? 'sent' : 'rejected',
       http_status: responseStatus, body: data },
   });

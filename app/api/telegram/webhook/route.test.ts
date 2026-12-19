@@ -209,7 +209,7 @@ describe('Telegram callback webhook', () => {
     expect(state.auditEvents.some(event => event.kind === 'webhook.update.received')).toBe(true);
     expect(state.auditEvents.some(event => event.kind === 'preference.action.persisted')).toBe(true);
     expect(state.auditEvents.some(event => event.kind === 'webhook.action.completed')).toBe(true);
-    expect(state.auditEvents.filter(event => event.kind === 'telegram.request.attempt')).toHaveLength(4);
+    expect(state.auditEvents.filter(event => event.kind === 'telegram.request.attempt')).toHaveLength(0);
     expect(state.auditEvents.filter(event => event.kind === 'telegram.request.result')).toHaveLength(4);
   });
 

@@ -77,7 +77,7 @@ SUMMARY_FIELDS = (
     "nintendolife_entries", "ntdeals_entries", "rating_updates",
     "price_alerts", "digest_items", "price_alerts_sent", "digest_messages_sent",
     "new_deals", "new_deals_sent", "price_changed_deals", "price_changed_deals_sent",
-    "reentered_deals", "reentered_deals_sent", "offer_events", "offer_messages_sent",
+    "reentered_deals", "reentered_deals_sent", "offer_events", "offer_messages_sent", "unresolved_deliveries",
     "offer_end_dates", "offer_end_date_refresh_failed", "eligible_deals", "deals_baseline_initialized", "duration_seconds",
 )
 RUN_STAGE = "startup"
@@ -85,6 +85,7 @@ RUN_STARTED_AT = time.monotonic()
 RUN_STARTED_AT_UTC = ""
 RUN_STAGES: list[dict[str, Any]] = []
 RUN_METRICS: dict[str, int] = {}
+UNRESOLVED_DELIVERIES: list[str] = []
 RUN_PRIVATE_EVIDENCE: dict[str, Any] = {}
 RUN_STAGE_STARTED_AT = 0.0
 
@@ -695,32 +696,28 @@ def append_worker_audit_event(base_url: str, api_key: str, event: dict[str, Any]
 def audited_telegram_request(bot_token: str, method: str, payload: dict[str, Any],
                              base_url: str, api_key: str, correlation_id: str) -> Any:
     request_id = uuid4().hex
-    request_time = datetime.now(timezone.utc).isoformat()
-    append_worker_audit_event(base_url, api_key, {
-        "event_id": f"worker:{request_id}:attempt", "occurred_at": request_time,
-        "direction": "outbound", "kind": "telegram.request.attempt", "correlation_id": correlation_id,
-        "request": {"source": "github_worker", "method": method, "payload": payload},
-    })
+    # One audit write per Telegram call: the delivery claim already records intent, and Blob writes are quota-limited.
+    request = {"source": "github_worker", "method": method, "payload": payload}
+
+    def record(response: dict[str, Any]) -> None:
+        append_worker_audit_event(base_url, api_key, {
+            "event_id": f"worker:{request_id}:result", "occurred_at": datetime.now(timezone.utc).isoformat(),
+            "direction": "outbound", "kind": "telegram.request.result", "correlation_id": correlation_id,
+            "request": request, "response": response,
+        })
+
     try:
         response = telegram_request(bot_token, method, payload)
     except Exception as error:
         message = str(error)
         rejected = bool(re.search(r"HTTP 4\d\d", message))
         try:
-            append_worker_audit_event(base_url, api_key, {
-                "event_id": f"worker:{request_id}:result", "occurred_at": datetime.now(timezone.utc).isoformat(),
-                "direction": "outbound", "kind": "telegram.request.result", "correlation_id": correlation_id,
-                "response": {"outcome": "rejected" if rejected else "unknown",
-                             "error": message[:1000], "error_type": type(error).__name__},
-            })
+            record({"outcome": "rejected" if rejected else "unknown",
+                    "error": message[:1000], "error_type": type(error).__name__})
         except Exception as audit_error:
             raise RuntimeError("Telegram request outcome is unknown and its audit result could not be stored") from audit_error
         raise
-    append_worker_audit_event(base_url, api_key, {
-        "event_id": f"worker:{request_id}:result", "occurred_at": datetime.now(timezone.utc).isoformat(),
-        "direction": "outbound", "kind": "telegram.request.result", "correlation_id": correlation_id,
-        "response": {"outcome": "sent", "body": response},
-    })
+    record({"outcome": "sent", "body": response})
     return response
 
 
@@ -760,7 +757,11 @@ def claim_offer_delivery(base_url: str, api_key: str, event_id: str, metadata: d
         return True
     if result.get("outcome") == "sent":
         return False
-    raise RuntimeError("Offer delivery has an unresolved prior attempt; review Telegram audit before retrying")
+    # Skip instead of failing: resending could duplicate the message, and one earlier network error
+    # must not block every later message, price alert and snapshot commit.
+    print(f"Skipping {event_id}: a prior attempt has an unknown outcome.", file=sys.stderr)
+    UNRESOLVED_DELIVERIES.append(event_id)
+    return False
 
 
 def complete_offer_delivery(base_url: str, api_key: str, event_id: str, outcome: str,
@@ -940,6 +941,7 @@ def run() -> dict[str, int]:
     RUN_STARTED_AT_UTC = datetime.now(timezone.utc).isoformat()
     RUN_STAGES = []
     RUN_METRICS = {}
+    UNRESOLVED_DELIVERIES.clear()
     RUN_PRIVATE_EVIDENCE = {}
     base_url = os.environ.get("NINTENDO_DEALS_BASE_URL", "").strip() or "https://nintendo-deals.vercel.app"
     dry_run = os.environ.get("DRY_RUN", "0").lower() in {"1", "true", "yes"}
@@ -1115,6 +1117,7 @@ def run() -> dict[str, int]:
         bot_token, chat_id, alerts, base_url, ratings_api_key, arrivals["offers"], run_id, curated, preferences
     )
     RUN_METRICS["price_alerts_sent"] = summary["price_alerts_sent"]
+    summary["unresolved_deliveries"] = RUN_METRICS["unresolved_deliveries"] = len(UNRESOLVED_DELIVERIES)
     set_run_stage("deal_snapshot_commit")
     request_json(f"{base_url.rstrip('/')}/api/telegram/deals", method="PUT",
                  payload={"eligibleIds": arrivals["eligibleIds"], "offers": arrivals["offers"],
