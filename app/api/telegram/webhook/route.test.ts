@@ -206,11 +206,7 @@ describe('Telegram callback webhook', () => {
     const document = JSON.parse(state.raw!);
     expect(document.preferences.hiddenGames).toEqual(['1001']);
     expect(document.telegram.processedUpdateIds).toEqual(['callback-unique-1']);
-    expect(state.auditEvents.some(event => event.kind === 'webhook.update.received')).toBe(true);
-    expect(state.auditEvents.some(event => event.kind === 'preference.action.persisted')).toBe(true);
-    expect(state.auditEvents.some(event => event.kind === 'webhook.action.completed')).toBe(true);
-    expect(state.auditEvents.filter(event => event.kind === 'telegram.request.attempt')).toHaveLength(0);
-    expect(state.auditEvents.filter(event => event.kind === 'telegram.request.result')).toHaveLength(4);
+    expect(state.auditEvents).toHaveLength(0);
   });
 
   it('does not acknowledge when preference persistence fails', async () => {

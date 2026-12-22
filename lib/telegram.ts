@@ -72,10 +72,11 @@ export async function telegramRequest(
   botToken: string,
   method: string,
   payload: Record<string, unknown>,
-  context: { source?: string; correlation_id?: string } = {},
+  context: { source?: string; correlation_id?: string; audit?: boolean } = {},
 ): Promise<Record<string, unknown>> {
   const requestId = randomUUID();
-  const auditContext = { source: context.source || 'vercel_webhook', ...context };
+  const { audit = true, ...rest } = context;
+  const auditContext = { source: rest.source || 'vercel_webhook', ...rest };
   const request = { ...auditContext, method, payload };
 
   let responseStatus: number | null = null;
@@ -97,12 +98,15 @@ export async function telegramRequest(
   }
 
   const isNotModified = typeof data.description === 'string' && data.description.toLowerCase().includes('message is not modified');
-  await appendTelegramAuditEvent({
-    event_id: `telegram-request:${requestId}:result`, occurred_at: new Date().toISOString(), direction: 'outbound',
-    kind: 'telegram.request.result', correlation_id: context.correlation_id, request,
-    response: { outcome: responseStatus < 300 && data.ok === true || isNotModified ? 'sent' : 'rejected',
-      http_status: responseStatus, body: data },
-  });
+  const outcome = responseStatus < 300 && data.ok === true || isNotModified ? 'sent' : 'rejected';
+  // Routine confirmations of user taps are not audited: every record is a quota-limited Blob write.
+  if (audit || outcome !== 'sent') {
+    await appendTelegramAuditEvent({
+      event_id: `telegram-request:${requestId}:result`, occurred_at: new Date().toISOString(), direction: 'outbound',
+      kind: 'telegram.request.result', correlation_id: context.correlation_id, request,
+      response: { outcome, http_status: responseStatus, body: data },
+    });
+  }
   if (
     ['editMessageText', 'editMessageCaption'].includes(method) &&
     isNotModified
